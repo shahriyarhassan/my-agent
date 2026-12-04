@@ -3,16 +3,21 @@ import datetime
 import json
 import operator
 import urllib.request
+from pathlib import Path
 
 MODEL = "qwen2.5:3b"
 API_URL = "http://localhost:11434/api/chat"
+BASE_DIR = Path(__file__).resolve().parent
 
 SYSTEM_PROMPT = """You are a personal AI agent built by Shahriyar as a study project.
 You run locally on his own computer, so his data stays private.
 Answer helpfully and briefly.
 Reply in the same language the user writes in (Bangla, Banglish or English).
 IMPORTANT: For the current time or date, ALWAYS use the get_current_time tool.
-For any math calculation, ALWAYS use the calculate tool - never calculate in your head."""
+For math, use the calculate tool ONLY when the user explicitly asks for a calculation. A year or a number inside a question is NOT a calculation - never calculate with it.
+When the user asks you to read a file, or asks about his notes, use the read_file tool FIRST, then answer only from the file contents.
+Never ask for permission to use a tool, and never announce that you will use one - just call the tool immediately.
+For questions about Shahriyar's notes or saved files, use the list_files and read_file tools."""
 
 # ---------- TOOLS ----------
 
@@ -47,11 +52,35 @@ def calculate(expression):
     tree = ast.parse(expression, mode="eval")
     return str(_calc(tree))
 
+
+ALLOWED_EXT = {".txt", ".md"}
+MAX_CHARS = 4000
+
+def list_files():
+    files = [p.name for p in BASE_DIR.iterdir()
+             if p.is_file() and p.suffix.lower() in ALLOWED_EXT]
+    return ", ".join(sorted(files)) if files else "No readable text files found."
+
+def read_file(filename):
+    path = (BASE_DIR / filename).resolve()
+    if path.parent != BASE_DIR:
+        return "Error: only files inside the agent folder can be read."
+    if path.suffix.lower() not in ALLOWED_EXT:
+        return "Error: only .txt and .md files can be read."
+    if not path.exists():
+        return "Error: file not found: " + filename
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return text[:MAX_CHARS]
+
 def run_tool(name, args):
     if name == "get_current_time":
         return get_current_time()
     if name == "calculate":
         return calculate(args.get("expression", ""))
+    if name == "list_files":
+        return list_files()
+    if name == "read_file":
+        return read_file(args.get("filename", ""))
     return "Unknown tool: " + name
 
 TOOLS = [
@@ -74,6 +103,28 @@ TOOLS = [
                     "expression": {"type": "string", "description": "The math expression to calculate"}
                 },
                 "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_files",
+            "description": "List the readable text files (.txt, .md) in the agent folder",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read the contents of a .txt or .md file in the agent folder",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filename": {"type": "string", "description": "The file name, e.g. 'notes.txt'"}
+                },
+                "required": ["filename"],
             },
         },
     },
@@ -119,7 +170,7 @@ def ask_agent(user_text):
                 result = "Error: " + str(e)
             history.append({"role": "tool", "content": str(result)})
 
-print("My Agent v2 - tools: time, calculator - type 'bye' to exit")
+print("My Agent v3 - tools: time, calculator, files - type 'bye' to exit")
 
 while True:
     try:
